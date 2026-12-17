@@ -12,7 +12,7 @@ import matplotlib.pyplot as plt
 from datetime import datetime
 
 
-MODEL_DIR = Path("model")
+MODEL_DIR = Path(__file__).resolve().parents[1] / "train"
 
 
 def plot_combined_curves_improved(history_list: Iterable, save_dir: Union[str, Path] = MODEL_DIR) -> Path:
@@ -47,7 +47,8 @@ def plot_combined_curves_improved(history_list: Iterable, save_dir: Union[str, P
         plt.legend()
 
     plt.tight_layout()
-    plt.savefig(save_path)
+    plt.savefig(save_path, dpi=150)
+    plt.close()
     # plt.show()  # 注释掉 plt.show() 以防止在子线程中导致的界面卡死
     print(f"Image saved to: {save_path}")
     return save_path

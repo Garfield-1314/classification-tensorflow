@@ -12,7 +12,7 @@ def evaluate_cm(model, val_ds, class_names, save_path):
     y_true = []
     y_pred = []
     for images, labels in val_ds:
-        preds = model.predict(images, verbose=0)
+        preds = model(images, training=False).numpy()
         y_pred.extend(np.argmax(preds, axis=1))
         y_true.extend(labels.numpy())
     
@@ -20,11 +20,11 @@ def evaluate_cm(model, val_ds, class_names, save_path):
     y_pred = np.array(y_pred)
 
     cm = confusion_matrix(y_true, y_pred)
-    
-    plt.figure(figsize=(6, 5))
+
+    plt.figure(figsize=(8, 6.5))
     sns.heatmap(cm, annot=True, cmap="Blues", fmt="d", xticklabels=class_names, yticklabels=class_names)
     plt.xlabel("Predicted")
     plt.ylabel("True")
     plt.tight_layout()
-    plt.savefig(save_path, dpi=100)
+    plt.savefig(save_path, dpi=200)
     plt.close()

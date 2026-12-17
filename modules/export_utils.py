@@ -9,8 +9,7 @@ def export_tflite(model, validation_raw, class_names, out_dir, progress_cb=None)
         calibration_ds = (validation_raw.map(AU.preprocess_image, num_parallel_calls=autotune)
                           .take(500).cache().prefetch(autotune))
         
-        # 为了获得进度，我们知道这里 take(500) 设定了最大步数
-        # 如果 raw validation_raw 不足 500，长度就是其自带长度
+        # take(500) 限制最多 500 个 batch；若验证集不足 500 个 batch，则以实际长度为准
         total_steps = len(validation_raw)
         total_steps = min(total_steps, 500) if total_steps > 0 else 500
         
