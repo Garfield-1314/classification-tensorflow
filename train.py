@@ -8,6 +8,7 @@ export pipeline.
 
 from __future__ import annotations
 
+import argparse
 import os
 import shutil
 import sys
@@ -21,24 +22,23 @@ import seaborn as sns
 import tensorflow as tf
 from tqdm import tqdm
 
-import model_test
-
 # Ensure project root is reachable when running the script directly.
-sys.path.insert(0, str(Path(__file__).resolve().parents[0]))
+PROJECT_ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(PROJECT_ROOT))
 
+import model_test  # noqa: E402
 from lib import AU, polt_improved  # noqa: E402
 
 
 # Constants
 IMG_SIZE = (160, 160)
 AUTOTUNE = tf.data.AUTOTUNE
-IMG_SHAPE = IMG_SIZE + (3,)
-MODEL_DIR = "train"
-CACHE_DIR = "cache"
+MODEL_DIR = str(PROJECT_ROOT / "train")
+CACHE_DIR = str(PROJECT_ROOT / "cache")
 BATCH_SIZE = 16
 
 
-def prepare_datasets(base_dir: str, augment: bool = False, img_size: Tuple[int, int] = IMG_SIZE, batch_size: int = BATCH_SIZE) -> Tuple[tf.data.Dataset, tf.data.Dataset, list]:
+def prepare_datasets(base_dir: str, augment: bool = False, img_size: Tuple[int, int] = IMG_SIZE, batch_size: int = BATCH_SIZE, cache_tag: str = "train") -> Tuple[tf.data.Dataset, tf.data.Dataset, tf.data.Dataset, list]:
     """Prepare train/validation datasets from a directory.
 
     Args:
@@ -46,9 +46,12 @@ def prepare_datasets(base_dir: str, augment: bool = False, img_size: Tuple[int, 
         augment: Whether to apply augmentation to training pipeline.
         img_size: Tuple of (height, width).
         batch_size: Number of samples per batch.
+        cache_tag: Prefix for the training cache file so different stages use
+            independent caches.
 
     Returns:
-        A tuple (train_dataset, validation_dataset, class_names).
+        A tuple (train_dataset, validation_dataset, validation_raw, class_names).
+        ``validation_raw`` is kept uncached for TFLite calibration.
     """
 
     train_dir = os.path.join(base_dir, "train")
@@ -63,52 +66,55 @@ def prepare_datasets(base_dir: str, augment: bool = False, img_size: Tuple[int, 
 
     class_names = train_raw.class_names
 
-    train_cache = os.path.join(CACHE_DIR, "train_cache")
+    train_cache = os.path.join(CACHE_DIR, f"{cache_tag}_cache")
     val_cache = os.path.join(CACHE_DIR, "val_cache")
     os.makedirs(CACHE_DIR, exist_ok=True)
 
     preprocess_fn = AU.preprocess_image_aug if augment else AU.preprocess_image
 
+    # Cache raw (decoded/resized) images *before* mapping the augmentation so
+    # that random augmentation is re-applied on every epoch.
     train_ds = (
-        train_raw.map(preprocess_fn, num_parallel_calls=AUTOTUNE)
-        .cache(train_cache)
+        train_raw.cache(train_cache)
+        .map(preprocess_fn, num_parallel_calls=AUTOTUNE)
         .shuffle(1000, reshuffle_each_iteration=True)
         .prefetch(AUTOTUNE)
     )
 
     val_ds = (
-        validation_raw.map(AU.preprocess_image, num_parallel_calls=AUTOTUNE)
-        .cache(val_cache)
+        validation_raw.cache(val_cache)
+        .map(AU.preprocess_image, num_parallel_calls=AUTOTUNE)
         .prefetch(AUTOTUNE)
     )
 
-    return train_ds, val_ds, class_names
+    return train_ds, val_ds, validation_raw, class_names
 
 
-def build_model(num_classes: int, model_type: str = "MobileNetV2", alpha: float = 0.35, img_size: Tuple[int, int] = IMG_SIZE, dropout_rate: float = 0.8) -> tf.keras.Model:
+def build_model(num_classes: int, model_type: str = "MobileNetV2", alpha: float = 0.35, img_size: Tuple[int, int] = IMG_SIZE, dropout_rate: float = 0.8, weights: str = "imagenet") -> tf.keras.Model:
     """Build and return a MobileNetV1 or V2-based classifier."""
 
     img_shape = img_size + (3,)
 
     if model_type == "MobileNetV1":
         base_model = tf.keras.applications.MobileNet(
-            input_shape=img_shape, include_top=False, pooling="avg", alpha=alpha, weights="imagenet"
+            input_shape=img_shape, include_top=False, pooling="avg", alpha=alpha, weights=weights
         )
     else:
         base_model = tf.keras.applications.MobileNetV2(
-            input_shape=img_shape, include_top=False, pooling="avg", alpha=alpha, weights="imagenet"
+            input_shape=img_shape, include_top=False, pooling="avg", alpha=alpha, weights=weights
         )
 
     model = tf.keras.Sequential(
         [
-            tf.keras.layers.Rescaling(1.0 / 255),
+            # ImageNet MobileNetV1/V2 weights expect inputs scaled to [-1, 1].
+            tf.keras.layers.Rescaling(1.0 / 127.5, offset=-1),
             base_model,
             tf.keras.layers.Dropout(dropout_rate),
             tf.keras.layers.Dense(num_classes, activation="softmax"),
         ]
     )
 
-    model.build((None, *IMG_SIZE, 3))
+    model.build((None, *img_size, 3))
     return model
 
 
@@ -135,6 +141,7 @@ def export_tflite(model: tf.keras.Model, validation_raw: tf.data.Dataset, class_
     """Export the provided Keras model to a quantized TFLite file and save labels."""
 
     def representative_dataset():
+        # Calibrate on up to 500 batches from the uncached validation pipeline.
         calibration = (
             validation_raw.map(AU.preprocess_image, num_parallel_calls=AUTOTUNE).take(500).cache().prefetch(AUTOTUNE)
         )
@@ -184,19 +191,36 @@ def evaluate_confusion_matrix(model: tf.keras.Model, val_ds: tf.data.Dataset, cl
     if save_path:
         plt.savefig(save_path, dpi=300, bbox_inches='tight')
         print(f"Confusion matrix saved to: {save_path}")
-    
+    plt.close()
+
     # plt.show() # 注释掉以防止在子线程中导致的界面卡死
+
+
+def parse_args(argv=None):
+    """Parse command-line options for the training pipeline."""
+    parser = argparse.ArgumentParser(description="Train, export and evaluate a MobileNet image classifier.")
+    parser.add_argument("--base-dir", default="../Datasets/smartcar26_dataset",
+                        help="Dataset root containing train/ and val/ (and optionally test/).")
+    parser.add_argument("--epochs1", type=int, default=30, help="Epochs for stage 1.")
+    parser.add_argument("--epochs2", type=int, default=10, help="Epochs for stage 2.")
+    parser.add_argument("--batch-size", type=int, default=BATCH_SIZE, help="Batch size.")
+    parser.add_argument("--img-size", type=int, default=IMG_SIZE[0], help="Square input image size.")
+    return parser.parse_args(argv)
 
 
 def main() -> None:
     """Main training pipeline reproducing the notebook workflow."""
 
-    os.makedirs(MODEL_DIR, exist_ok=True)
+    args = parse_args()
+    base_dir = args.base_dir
+    epochs1 = args.epochs1
+    epochs2 = args.epochs2
+    img_size = (args.img_size, args.img_size)
+    batch_size = args.batch_size
 
-    # Example: set this to your dataset root which contains `train` and `val`.
-    base_dir = '../Datasets/smartcar26_dataset' 
-    epochs1 = 30
-    epochs2 = 10
+    os.makedirs(MODEL_DIR, exist_ok=True)
+    # Remove stale caches from previous runs so they can never be reused.
+    shutil.rmtree(CACHE_DIR, ignore_errors=True)
 
     # Create folder named with train and timestamp
     timestamp = datetime.now().strftime("%Y%m%d_%H%M")
@@ -204,24 +228,28 @@ def main() -> None:
     os.makedirs(model_folder_path, exist_ok=True)
 
     # Stage 1: train without augmentation
-    train_ds, val_ds, class_names = prepare_datasets(base_dir, augment=False)
-    model = build_model(len(class_names))
+    train_ds, val_ds, validation_raw, class_names = prepare_datasets(
+        base_dir, augment=False, img_size=img_size, batch_size=batch_size, cache_tag="stage1"
+    )
+    model = build_model(len(class_names), img_size=img_size)
     history1 = train_model(model, train_ds, val_ds, epochs=epochs1)
-    
+
     stage1_path = os.path.join(model_folder_path, "stage1_model.h5")
     model.save(stage1_path)
     print(f"Stage 1 model saved to: {stage1_path}")
 
-    # Stage 2: fine-tune with augmentation
-    train_ds2, _, _ = prepare_datasets(base_dir, augment=True)
+    # Stage 2: fine-tune with augmentation (independent cache file)
+    train_ds2, _, _, _ = prepare_datasets(
+        base_dir, augment=True, img_size=img_size, batch_size=batch_size, cache_tag="stage2"
+    )
     history2 = train_model(model, train_ds2, val_ds, epochs=epochs2)
-    
+
     stage2_path = os.path.join(model_folder_path, "stage2_model.h5")
     model.save(stage2_path)
     print(f"Stage 2 model saved to: {stage2_path}")
 
     # Export and evaluation
-    tflite_path = export_tflite(model, val_ds, class_names, model_folder_path)
+    tflite_path = export_tflite(model, validation_raw, class_names, model_folder_path)
     print(f"TFLite model saved to: {tflite_path}")
 
     cm_save_path = os.path.join(model_folder_path, "confusion_matrix.png")
@@ -231,11 +259,7 @@ def main() -> None:
     polt_improved.plot_combined_curves_improved([history1, history2], save_dir=model_folder_path)
 
     # Test the model using model_test
-    # Assuming test directory is at '../Datasets/smartcar26_dataset/test'
-    test_dir = os.path.join(os.path.dirname(base_dir), 'smartcar26_dataset', 'test')
-    if not os.path.exists(test_dir):
-        test_dir = os.path.join(base_dir, 'test')
-
+    test_dir = os.path.join(base_dir, 'test')
     if os.path.exists(test_dir):
         print(f"\nStarting model test using model_test.py...")
         model_test.main(model_path=tflite_path, test_dir=test_dir)

@@ -16,12 +16,12 @@ import matplotlib.pyplot as plt
 import numpy as np
 import seaborn as sns
 import tensorflow as tf
-import tensorflow_model_optimization as tfmot
 from tqdm import tqdm
 
 # Ensure project root is on sys.path so `from lib import AU` works when
 # the script is executed directly (``python test/test.py``).
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
 
 from lib import AU
 
@@ -30,8 +30,8 @@ from lib import AU
 IMG_SIZE = (32, 32)
 AUTOTUNE = tf.data.AUTOTUNE
 IMG_SHAPE = IMG_SIZE + (3,)
-MODEL_DIR = "train"
-CACHE_DIR = "cache"
+MODEL_DIR = str(PROJECT_ROOT / "train")
+CACHE_DIR = str(PROJECT_ROOT / "cache")
 BATCH_SIZE = 32
 
 
@@ -129,7 +129,7 @@ def main() -> None:
     )
 
     model = tf.keras.Sequential([
-        tf.keras.layers.Rescaling(1.0 / 255),
+        tf.keras.layers.Rescaling(1.0 / 127.5, offset=-1),
         base_model,
         tf.keras.layers.Dropout(0.1),
         tf.keras.layers.Dense(len(class_names), activation="softmax"),
@@ -153,7 +153,7 @@ def main() -> None:
 
     early_stopping = tf.keras.callbacks.EarlyStopping(patience=3, restore_best_weights=True)
 
-    model.fit(train_dataset, validation_data=validation_dataset, epochs=1, callbacks=[early_stopping])
+    history = model.fit(train_dataset, validation_data=validation_dataset, epochs=1, callbacks=[early_stopping])
     
     # Save the model directly to the timestamp folder
     h5_path = os.path.join(model_folder_path, "model.h5")
@@ -191,19 +191,14 @@ def main() -> None:
     # Save confusion matrix to model folder
     cm_path = os.path.join(model_folder_path, "confusion_matrix.png")
     plt.savefig(cm_path, dpi=300, bbox_inches='tight')
+    plt.close()
     print(f"Confusion matrix saved to: {cm_path}")
-    
-    plt.show()
 
     # Plot and save combined training curves
     from lib import polt_improved
     polt_improved.plot_combined_curves_improved([history], save_dir=model_folder_path)
     print(f"Training curves saved to: {model_folder_path}/training_curves.png")
 
-    # Test the model using model_test
-    import model_test
-    # For MNIST test, we might need a different test logic or skip if model_test is for directory-based datasets
-    # But if the user wants consistent behavior:
     print(f"\nModel test process completed. Output folder: {model_folder_path}")
 
     # Final cleanup of cache directory

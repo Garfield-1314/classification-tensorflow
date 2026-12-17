@@ -1,8 +1,8 @@
 """Evaluate a TFLite classification model on a directory dataset and
 plot per-class accuracies.
 
-This module is refactored to follow Google Python style: ordered imports,
-type annotations, small well-documented functions, and a `main` entrypoint.
+This module is the single source of truth for TFLite evaluation; the GUI
+uses ``modules.model_test_utils`` which re-exports these functions.
 """
 
 import os
@@ -15,9 +15,10 @@ from tqdm import tqdm
 
 
 # Configuration constants
-MODEL_PATH = './model/model_20260427_1518.tflite'  # Replace with your model path
-TEST_DIR = os.path.join('../Datasets/smartcar26_dataset', 'test')  # Ensure this directory exists
-BATCH_SIZE = 1  # Increase for better throughput if memory allows
+PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+MODEL_PATH = os.path.join(PROJECT_ROOT, "train", "train_YYYYMMDD_HHMM", "model.tflite")  # Replace with your model path
+TEST_DIR = os.path.join(os.path.dirname(PROJECT_ROOT), "Datasets", "smartcar26_dataset", "test")
+BATCH_SIZE = 1  # TFLite INT8 model input has a fixed batch dimension of 1
 
 
 def load_interpreter(model_path: str):
@@ -32,15 +33,6 @@ def load_interpreter(model_path: str):
     """
     interpreter = tf.lite.Interpreter(model_path=model_path)
     interpreter.allocate_tensors()
-
-    # If a GPU physical device exists, try to attach a delegate where applicable.
-    if tf.config.list_physical_devices('GPU'):
-        try:
-            delegate = tf.lite.experimental.load_delegate('libedgetpu.so.1')
-            interpreter.modify_graph_with_delegate(delegate)
-        except Exception:
-            # Delegate loading is optional; continue without it on failure.
-            pass
 
     input_details = interpreter.get_input_details()
     output_details = interpreter.get_output_details()
@@ -60,6 +52,9 @@ def load_interpreter(model_path: str):
 def preprocess_image(image: tf.Tensor, input_dtype: type) -> np.ndarray:
     """Preprocess a single image to the required input dtype.
 
+    The models exported by this project include a ``Rescaling(1/255)`` layer,
+    so both uint8 and float32 inputs carry pixel values in the [0, 255] range.
+
     Args:
         image: An image tensor from the dataset.
         input_dtype: Expected NumPy dtype for the model input.
@@ -69,7 +64,7 @@ def preprocess_image(image: tf.Tensor, input_dtype: type) -> np.ndarray:
     """
     if input_dtype == np.uint8 or input_dtype == tf.uint8:
         return tf.cast(image, tf.uint8).numpy()
-    return (tf.cast(image, tf.float32) / 255.0).numpy()
+    return tf.cast(image, tf.float32).numpy()
 
 
 def predict_batch(
@@ -90,16 +85,16 @@ def predict_batch(
     input_data = np.array(images, dtype=input_dtype)
     interpreter.set_tensor(input_details[0]['index'], input_data)
     interpreter.invoke()
-    
+
     output_data = interpreter.get_tensor(output_details[0]['index'])
-    
-    # If the output is uint8 (fully quantized), dequantize it manually for consistency if needed
-    # But since we changed train.py to float32 output, this won't be strictly necessary for the new model
+
+    # Dequantize uint8 outputs for consistency (argmax is invariant under
+    # a positive affine transform, but this keeps outputs interpretable).
     if output_details[0]['dtype'] == np.uint8 or output_details[0]['dtype'] == tf.uint8:
         scale, zero_point = output_details[0]['quantization']
         if scale > 0:
             output_data = (output_data.astype(np.float32) - zero_point) * scale
-            
+
     return output_data
 
 
@@ -111,6 +106,7 @@ def evaluate_dataset(
     img_size: Tuple[int, int],
     test_dir: str,
     batch_size: int,
+    progress_cb=None,
 ) -> Tuple[List[str], np.ndarray, np.ndarray]:
     """Evaluate the model on images loaded from a directory.
 
@@ -121,7 +117,8 @@ def evaluate_dataset(
         input_dtype: Expected input dtype.
         img_size: (height, width) tuple for resizing.
         test_dir: Directory containing test images organized by class.
-        batch_size: Batch size for dataset loader.
+        batch_size: Batch size for dataset loader (quantized models use 1).
+        progress_cb: Optional callback receiving an integer percentage.
 
     Returns:
         A tuple (class_names, correct_predictions, total_predictions).
@@ -135,7 +132,13 @@ def evaluate_dataset(
     correct_predictions = np.zeros(num_classes)
     total_predictions = np.zeros(num_classes)
 
-    for images, labels in tqdm(dataset, desc='测试进度'):
+    total_steps = len(dataset)
+    if progress_cb:
+        progress_cb(0)
+
+    for i, (images, labels) in enumerate(tqdm(dataset, desc='测试进度')):
+        if progress_cb and total_steps > 0:
+            progress_cb(int((i / total_steps) * 100))
         processed = [preprocess_image(img, input_dtype) for img in images]
         batch_preds = predict_batch(
             interpreter, input_details, output_details, processed, input_dtype
@@ -146,6 +149,9 @@ def evaluate_dataset(
             total_predictions[true_label] += 1
             if true_label == pred_label:
                 correct_predictions[true_label] += 1
+
+    if progress_cb:
+        progress_cb(100)
 
     return class_names, correct_predictions, total_predictions
 
@@ -166,7 +172,7 @@ def plot_class_accuracies(class_names: List[str], accuracies: np.ndarray, save_d
 
     Returns the path to the saved image.
     """
-    plt.figure(figsize=(12, 6))
+    plt.figure(figsize=(10, 5))
     bars = plt.bar(class_names, accuracies, color='skyblue')
 
     for bar, acc in zip(bars, accuracies):
@@ -183,12 +189,18 @@ def plot_class_accuracies(class_names: List[str], accuracies: np.ndarray, save_d
     os.makedirs(save_dir, exist_ok=True)
     save_path = os.path.join(save_dir, f'{model_name}_accuracy_bar_chart.png')
     plt.savefig(save_path, dpi=300, bbox_inches='tight')
-    plt.show()
+    # plt.show()  # 注释掉以防止在子线程中导致的界面卡死
+    plt.close()
     return save_path
 
 
-def main(model_path: str = MODEL_PATH, test_dir: str = TEST_DIR) -> None:
-    """Main entrypoint: load model, evaluate dataset, and plot results."""
+def main(model_path: str = MODEL_PATH, test_dir: str = TEST_DIR, progress_cb=None):
+    """Main entrypoint: load model, evaluate dataset, and plot results.
+
+    Returns:
+        A tuple (save_path, class_names, accuracies, correct_predictions,
+        total_predictions).
+    """
     (
         interpreter,
         input_details,
@@ -200,7 +212,7 @@ def main(model_path: str = MODEL_PATH, test_dir: str = TEST_DIR) -> None:
     print(f"模型输入尺寸: {img_size[0]}x{img_size[1]}, 数据类型: {input_dtype}")
 
     class_names, correct_predictions, total_predictions = evaluate_dataset(
-        interpreter, input_details, output_details, input_dtype, img_size, test_dir, BATCH_SIZE
+        interpreter, input_details, output_details, input_dtype, img_size, test_dir, BATCH_SIZE, progress_cb
     )
 
     # If model is in a subdirectory, use that as save directory
@@ -222,6 +234,11 @@ def main(model_path: str = MODEL_PATH, test_dir: str = TEST_DIR) -> None:
     print('\n' + '-' * 50)
     print(f' 整体测试准确率: {overall_accuracy:.2f}%  ({total_correct}/{total_samples})')
     print('-' * 50)
+
+    # 释放 interpreter 阻止 TFLite 的释放错误警告
+    interpreter = None
+
+    return save_path, class_names, accuracies, correct_predictions, total_predictions
 
 
 if __name__ == '__main__':

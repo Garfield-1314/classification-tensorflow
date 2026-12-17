@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>图像分类训练台 · Web UI</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-title">图像分类训练台</div>
+      <div class="brand-sub">TensorFlow · TFLite 量化</div>
+    </div>
+    <nav class="nav" id="nav">
+      <button class="nav-item active" data-tab="data"><span class="nav-num">01</span><span>数据集</span></button>
+      <button class="nav-item" data-tab="config"><span class="nav-num">02</span><span>模型配置</span></button>
+      <button class="nav-item" data-tab="train"><span class="nav-num">03</span><span>训练</span></button>
+      <button class="nav-item" data-tab="result"><span class="nav-num">04</span><span>结果与导出</span></button>
+      <button class="nav-item" data-tab="test"><span class="nav-num">05</span><span>模型测试</span></button>
+    </nav>
+    <div class="sidebar-footer" id="deviceInfo">加载中...</div>
+  </aside>
+
+  <main class="content">
+    <!-- 01 数据集 -->
+    <section class="page active" id="page-data">
+      <header class="page-head">
+        <h1>选择数据集</h1>
+        <p>支持已有 train/val 结构，或直接包含类别文件夹的目录（将按比例自动划分，不改动原始文件）。</p>
+      </header>
+      <div class="card">
+        <div class="card-title">数据集路径</div>
+        <div class="row">
+          <input type="text" id="datasetPath" placeholder="例如 /home/garfield/Datasets/imagenette2-160 或 ~/Datasets/imagenette2-160">
+          <button class="btn" id="browseDatasetBtn" type="button">浏览...</button>
+          <button class="btn primary" id="inspectBtn">检测数据集</button>
+        </div>
+        <div class="status-banner info" id="datasetStatus">尚未选择数据集目录</div>
+      </div>
+      <div class="card">
+        <div class="card-title">自动划分比例</div>
+        <div class="fields-row">
+          <label class="field"><span>训练集</span><input type="number" id="splitTrain" min="0" max="1" step="0.05" value="0.75"></label>
+          <label class="field"><span>验证集</span><input type="number" id="splitVal" min="0" max="1" step="0.05" value="0.20"></label>
+          <label class="field"><span>测试集</span><input type="number" id="splitTest" min="0" max="1" step="0.05" value="0.05"></label>
+          <div class="field"><span>比例校验</span><div class="sum-value" id="splitSum">总和: 1.00</div></div>
+        </div>
+        <div class="hint" id="splitHint">若根目录下已存在 train/val 或 processed_dataset，将直接复用，本配置不生效。</div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">样本预览</div>
+          <div class="hint" id="previewInfo"></div>
+        </div>
+        <div class="preview-grid" id="previewGrid">
+          <div class="preview-empty">选择数据集后，这里会显示随机样本图片</div>
+        </div>
+      </div>
+      <div class="nav-row">
+        <span class="grow"></span>
+        <button class="btn primary" id="nextConfigBtn">下一步：模型配置 →</button>
+      </div>
+    </section>
+
+    <!-- 02 模型配置 -->
+    <section class="page" id="page-config">
+      <header class="page-head">
+        <h1>模型配置</h1>
+        <p>选择骨干网络与训练超参数；默认值适用于小规模数据集的迁移学习。</p>
+      </header>
+      <div class="card">
+        <div class="card-title">模型与输入</div>
+        <div class="grid-4">
+          <label class="field"><span>模型类型</span>
+            <select id="modelType"><option value="MobileNetV2">MobileNetV2</option><option value="MobileNetV1">MobileNetV1</option></select>
+          </label>
+          <label class="field"><span>宽度系数 (Alpha)</span><select id="alphaInput"></select></label>
+          <label class="field"><span>输入尺寸 (px)</span><input type="number" id="imgSize" min="32" max="512" step="32" value="160"></label>
+          <label class="field"><span>Batch Size</span><input type="number" id="batchSize" min="1" max="512" value="16"></label>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">第一阶段训练</div>
+        <div class="grid-4">
+          <label class="field"><span>学习率 (LR)</span><input type="text" id="lrInput" value="1.5e-4"></label>
+          <label class="field"><span>Dropout 率</span><input type="number" id="dropoutInput" min="0" max="1" step="0.05" value="0.8"></label>
+          <label class="field"><span>Epochs</span><input type="number" id="epoch1Input" min="1" max="1000" value="10"></label>
+          <label class="field"><span>早停耐心</span><input type="number" id="patienceInput" min="0" max="100" value="3"></label>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">第二阶段微调（数据增强）</div>
+        <label class="checkbox-row"><input type="checkbox" id="runStage2"><span>启用第二阶段微调训练</span></label>
+        <div class="hint">第二阶段会在原始图像缓存上实时应用随机增强（旋转、缩放、平移、亮度、对比度），并使用较低学习率继续微调。</div>
+        <div class="grid-3 hidden" id="stage2Panel">
+          <label class="field"><span>第二阶段学习率</span><input type="text" id="lr2Input" value="1.5e-5"></label>
+          <label class="field"><span>Epochs</span><input type="number" id="epoch2Input" min="1" max="1000" value="10"></label>
+          <label class="field"><span>早停耐心</span><input type="number" id="patience2Input" min="0" max="100" value="3"></label>
+        </div>
+      </div>
+      <div class="nav-row">
+        <button class="btn" id="backDataBtn">← 上一步</button>
+        <span class="grow"></span>
+        <button class="btn primary" id="nextTrainBtn">下一步：进入训练 →</button>
+      </div>
+    </section>
+
+    <!-- 03 训练 -->
+    <section class="page" id="page-train">
+      <header class="page-head">
+        <h1>训练</h1>
+        <p>启动训练后可在此实时查看训练曲线、进度与日志。</p>
+      </header>
+      <div class="card">
+        <div class="status-top">
+          <div class="status-text" id="trainStatus">准备就绪</div>
+          <div class="pct" id="progressPct">0%</div>
+        </div>
+        <div class="progress"><div class="progress-bar" id="trainProgressBar"></div></div>
+        <div class="row actions-row">
+          <button class="btn primary" id="startTrainBtn">启动训练任务</button>
+          <button class="btn" id="backConfigBtn">返回修改配置</button>
+          <span class="grow"></span>
+          <button class="btn" id="viewResultsBtn" disabled>查看结果与导出 →</button>
+        </div>
+      </div>
+      <div class="card card-grow">
+        <div class="card-title">训练曲线（实时）</div>
+        <div class="image-frame" id="liveCurveFrame">
+          <img id="liveCurveImg" alt="训练曲线" hidden>
+          <div class="placeholder" id="liveCurvePlaceholder">训练开始后将在这里实时显示损失与准确率曲线</div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">运行日志</div>
+        <pre class="log-box" id="trainLog"></pre>
+      </div>
+    </section>
+
+    <!-- 04 结果与导出 -->
+    <section class="page" id="page-result">
+      <header class="page-head">
+        <h1>结果与导出</h1>
+        <p>查看验证集混淆矩阵与训练曲线，并将训练完成的模型导出为 TFLite INT8。</p>
+      </header>
+      <div class="card summary-card">
+        <div class="tile">
+          <div class="metric-label">最佳验证准确率</div>
+          <div class="big-metric" id="bestAccValue">—</div>
+        </div>
+        <div class="tile">
+          <div class="metric-label">模型导出状态</div>
+          <div class="metric-value" id="exportStatusValue">未导出</div>
+        </div>
+        <div class="dir-block">
+          <div class="metric-label">输出目录</div>
+          <div class="hint selectable" id="outputDir">—</div>
+        </div>
+      </div>
+      <div class="result-grid">
+        <div class="card export-card">
+          <div class="card-title">TFLite INT8 导出</div>
+          <div class="hint">将当前模型转换为全整型（uint8 输入/输出）TFLite 模型并保存标签文件。</div>
+          <button class="btn primary btn-block" id="exportBtn" disabled>导出 TFLite 模型</button>
+          <div class="progress-row">
+            <div class="progress grow"><div class="progress-bar" id="exportProgressBar"></div></div>
+            <span class="pct" id="exportPct">0%</span>
+          </div>
+          <div class="hint" id="exportInfo">等待训练完成...</div>
+          <button class="btn btn-block" id="copyDirBtn">复制输出路径</button>
+          <a class="btn btn-block hidden" id="downloadModelLink" href="/api/download/model">下载 model.tflite</a>
+          <a class="btn btn-block hidden" id="downloadLabelsLink" href="/api/download/labels">下载 labels.txt</a>
+          <button class="btn btn-block" id="goTestBtn" disabled>前往模型测试 →</button>
+        </div>
+        <div class="card cm-card">
+          <div class="card-head">
+            <div class="card-title">混淆矩阵（验证集）</div>
+            <button class="btn ghost" id="enlargeCmBtn" disabled>放大查看</button>
+          </div>
+          <div class="image-frame" id="cmFrame">
+            <img id="cmImage" alt="混淆矩阵" hidden>
+            <div class="placeholder" id="cmPlaceholder">训练完成后显示混淆矩阵</div>
+          </div>
+        </div>
+        <div class="card curves-card">
+          <div class="card-title">训练曲线</div>
+          <div class="image-frame" id="curvesFrame">
+            <img id="curvesImage" alt="训练曲线" hidden>
+            <div class="placeholder" id="curvesPlaceholder">训练完成后显示训练曲线</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 05 模型测试 -->
+    <section class="page" id="page-test">
+      <header class="page-head">
+        <h1>模型测试</h1>
+        <p>使用导出的 .tflite 模型在测试集目录上评估，并按类别统计准确率。</p>
+      </header>
+      <div class="card">
+        <div class="card-title">测试配置</div>
+        <div class="test-config-grid">
+          <div class="field">
+            <span>模型文件 (.tflite)</span>
+            <div class="row">
+              <input type="text" id="modelPathInput" list="modelList" placeholder="选择或导出一个 .tflite 模型文件">
+              <button class="btn" id="browseModelBtn" type="button">浏览...</button>
+            </div>
+            <datalist id="modelList"></datalist>
+          </div>
+          <div class="field">
+            <span>测试集目录</span>
+            <div class="row">
+              <input type="text" id="testDirInput" placeholder="默认使用数据集目录下的 test 文件夹">
+              <button class="btn" id="browseTestDirBtn" type="button">浏览...</button>
+            </div>
+          </div>
+        </div>
+        <div class="hint">测试集目录下应包含按类别命名的子文件夹（例如 test/class_a/*.jpg）。</div>
+      </div>
+      <div class="row actions-row">
+        <button class="btn primary" id="runTestBtn">运行测试集评估</button>
+        <div class="progress grow"><div class="progress-bar" id="testProgressBar"></div></div>
+        <span class="pct" id="testPct">0%</span>
+      </div>
+      <div class="card card-grow">
+        <div class="card-head">
+          <div class="card-title">各类别准确率</div>
+          <div class="hint" id="testStatus">等待运行</div>
+        </div>
+        <div class="image-frame" id="testChartFrame">
+          <img id="testChartImage" alt="各类别准确率" hidden>
+          <div class="placeholder" id="testChartPlaceholder">测试结果柱状图将在这里显示</div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">评估输出</div>
+        <pre class="log-box" id="testLog"></pre>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="overlay hidden" id="modalOverlay">
+  <div class="modal-card">
+    <div class="modal-head">
+      <span class="badge" id="modalBadge">i</span>
+      <span class="modal-title" id="modalTitle"></span>
+    </div>
+    <div class="modal-body" id="modalBody"></div>
+    <div class="modal-actions">
+      <button class="btn primary" id="modalOkBtn">确定</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay hidden" id="imageOverlay">
+  <div class="modal-card image-modal-card">
+    <div class="modal-head">
+      <span class="modal-title" id="imageModalTitle">混淆矩阵</span>
+      <span class="grow"></span>
+      <button class="btn ghost" id="imageCloseBtn">关闭</button>
+    </div>
+    <div class="image-modal-body"><img id="imageModalImg" alt=""></div>
+  </div>
+</div>
+
+<div class="overlay hidden" id="pickerOverlay">
+  <div class="modal-card picker-card">
+    <div class="modal-head">
+      <span class="modal-title" id="pickerTitle">选择文件夹</span>
+      <span class="grow"></span>
+      <button class="btn ghost" id="pickerCloseBtn" type="button">取消</button>
+    </div>
+    <div class="picker-path-row">
+      <button class="btn" id="pickerUpBtn" type="button">↑ 上一级</button>
+      <input type="text" id="pickerPathInput" placeholder="输入路径后回车">
+      <button class="btn" id="pickerGoBtn" type="button">前往</button>
+    </div>
+    <div class="picker-shortcuts" id="pickerShortcuts"></div>
+    <div class="picker-list" id="pickerList"></div>
+    <div class="picker-footer">
+      <span class="hint" id="pickerHint">点击文件夹进入，点击“选择当前文件夹”确认</span>
+      <span class="grow"></span>
+      <button class="btn" id="pickerCancelBtn" type="button">取消</button>
+      <button class="btn primary" id="pickerSelectBtn" type="button">选择当前文件夹</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
